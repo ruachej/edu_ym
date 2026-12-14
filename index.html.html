@@ -1,0 +1,918 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>오산양문교회 교육부 헌금 보고</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Pretendard Font -->
+  <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+  <!-- React & ReactDOM -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Babel for JSX -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body {
+      font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, Roboto, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+    }
+    input[type="number"]::-webkit-inner-spin-button,
+    input[type="number"]::-webkit-outer-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="module">
+    // =========================================================================
+    // [중요] 개인 Firebase 설정 입력란
+    // Firebase 콘솔(console.firebase.google.com)에서 발급받은 설정값을 아래에 붙여넣으세요.
+    // 값을 넣지 않으면 현재 기기(로컬)에서만 임시 저장되며, 값을 넣으면 모든 부서가 실시간 동기화됩니다.
+    // =========================================================================
+    window.CUSTOM_FIREBASE_CONFIG = {
+      apiKey: "",
+      authDomain: "",
+      projectId: "",
+      storageBucket: "",
+      messagingSenderId: "",
+      appId: ""
+    };
+
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+    import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+
+    window.FirebaseSDK = {
+      initializeApp,
+      getAuth,
+      signInAnonymously,
+      onAuthStateChanged,
+      getFirestore,
+      doc,
+      setDoc,
+      onSnapshot
+    };
+    window.dispatchEvent(new Event('firebase-sdk-ready'));
+  </script>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo } = React;
+
+    const DEPARTMENTS = [
+      { id: 'kindergarten', name: '유치부' },
+      { id: 'elementary', name: '초등부' },
+      { id: 'youth', name: '중고등부' },
+      { id: 'young_adult', name: '청년부' }
+    ];
+
+    // 초기 기본 데이터 (최초 입력 완료 기준)
+    const INITIAL_RECORDS = {
+      "2026-12-06": {
+        kindergarten: { amount: 45000, author: "김은혜", createdAt: "2026-12-06 11:20", modified: false },
+        elementary: { amount: 62000, author: "박준호", createdAt: "2026-12-06 11:35", modified: false },
+        youth: { amount: 85000, author: "이서연", createdAt: "2026-12-06 12:10", modified: false },
+        young_adult: { amount: 140000, author: "최민수", createdAt: "2026-12-06 14:05", modified: false }
+      },
+      "2026-12-13": {
+        kindergarten: { amount: 48000, author: "김은혜", createdAt: "2026-12-13 11:15", modified: false },
+        elementary: { amount: 59000, author: "박준호", createdAt: "2026-12-13 11:40", modified: false },
+        youth: { amount: 92000, author: "이서연", createdAt: "2026-12-13 12:05", modified: false },
+        young_adult: { amount: 155000, author: "최민수", createdAt: "2026-12-13 14:12", modified: false }
+      }
+    };
+
+    function formatCurrency(num) {
+      if (num === undefined || num === null || isNaN(num)) return "0원";
+      return Number(num).toLocaleString('ko-KR') + "원";
+    }
+
+    function formatSignedCurrency(num) {
+      if (!num || num === 0) return "0원";
+      const sign = num > 0 ? "+" : "";
+      return sign + Number(num).toLocaleString('ko-KR') + "원";
+    }
+
+    function getNowString() {
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, '0');
+      const dd = String(now.getDate()).padStart(2, '0');
+      const hh = String(now.getHours()).padStart(2, '0');
+      const min = String(now.getMinutes()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+    }
+
+    function getRecentSunday(baseDateStr = "2026-12-13") {
+      return baseDateStr;
+    }
+
+    function App() {
+      const [records, setRecords] = useState(INITIAL_RECORDS);
+      const [selectedDate, setSelectedDate] = useState("2026-12-13");
+      const [currentMonth, setCurrentMonth] = useState({ year: 2026, month: 12 });
+      const [syncStatus, setSyncStatus] = useState("checking"); // checking | cloud | local
+      const [dbRef, setDbRef] = useState(null);
+      const [chartMode, setChartMode] = useState("amount"); // amount | diff
+      const [copyFeedback, setCopyFeedback] = useState(false);
+
+      // 입력/수정 모달 상태
+      const [editingDept, setEditingDept] = useState(null);
+      const [formAmount, setFormAmount] = useState("");
+      const [formAuthor, setFormAuthor] = useState("");
+      const [formReason, setFormReason] = useState("");
+
+      // Firebase 초기화 및 실시간 구독
+      useEffect(() => {
+        const initFirebase = async () => {
+          const cfg = window.CUSTOM_FIREBASE_CONFIG;
+          if (!cfg || !cfg.apiKey || !cfg.projectId || !window.FirebaseSDK) {
+            // Firebase 미설정 시 로컬 스토리지 사용
+            const saved = localStorage.getItem("osan_offering_records_v1");
+            if (saved) {
+              try {
+                setRecords(JSON.parse(saved));
+              } catch (e) {}
+            }
+            setSyncStatus("local");
+            return;
+          }
+
+          try {
+            const { initializeApp, getAuth, signInAnonymously, onAuthStateChanged, getFirestore, doc, setDoc, onSnapshot } = window.FirebaseSDK;
+            const app = initializeApp(cfg);
+            const auth = getAuth(app);
+            const db = getFirestore(app);
+
+            await signInAnonymously(auth);
+
+            onAuthStateChanged(auth, (user) => {
+              if (user) {
+                const docRef = doc(db, "church_offerings", "osan_yangmoon_edu");
+                setDbRef({ docRef, setDoc });
+
+                onSnapshot(docRef, (snapshot) => {
+                  if (snapshot.exists() && snapshot.data().records) {
+                    setRecords(snapshot.data().records);
+                  } else {
+                    setDoc(docRef, { records: INITIAL_RECORDS }, { merge: true });
+                  }
+                  setSyncStatus("cloud");
+                }, (error) => {
+                  console.error("Firestore sync error:", error);
+                  setSyncStatus("local");
+                });
+              }
+            });
+          } catch (err) {
+            console.error("Firebase init error:", err);
+            setSyncStatus("local");
+          }
+        };
+
+        if (window.FirebaseSDK) {
+          initFirebase();
+        } else {
+          window.addEventListener('firebase-sdk-ready', initFirebase);
+          return () => window.removeEventListener('firebase-sdk-ready', initFirebase);
+        }
+      }, []);
+
+      // 데이터 저장 함수
+      const persistRecords = async (updatedRecords) => {
+        setRecords(updatedRecords);
+        localStorage.setItem("osan_offering_records_v1", JSON.stringify(updatedRecords));
+        if (dbRef && dbRef.docRef && dbRef.setDoc) {
+          try {
+            await dbRef.setDoc(dbRef.docRef, { records: updatedRecords }, { merge: true });
+          } catch (e) {
+            console.error("클라우드 저장 실패:", e);
+          }
+        }
+      };
+
+      // 달력 날짜 배열 계산
+      const calendarDays = useMemo(() => {
+        const { year, month } = currentMonth;
+        const firstDay = new Date(year, month - 1, 1).getDay();
+        const daysInMonth = new Date(year, month, 0).getDate();
+        const cells = [];
+
+        for (let i = 0; i < firstDay; i++) {
+          cells.push(null);
+        }
+        for (let d = 1; d <= daysInMonth; d++) {
+          const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+          cells.push({ day: d, dateStr, isSunday: new Date(year, month - 1, d).getDay() === 0 });
+        }
+        return cells;
+      }, [currentMonth]);
+
+      // 이전 주일 날짜 찾기
+      const prevSundayDate = useMemo(() => {
+        const sortedDates = Object.keys(records).sort();
+        const prevDates = sortedDates.filter(d => d < selectedDate);
+        return prevDates.length > 0 ? prevDates[prevDates.length - 1] : null;
+      }, [records, selectedDate]);
+
+      // 누계 및 요약 통계 계산
+      const stats = useMemo(() => {
+        const [selYear, selMonth] = selectedDate.split("-");
+        const monthPrefix = `${selYear}-${selMonth}`;
+        const yearPrefix = `${selYear}-`;
+
+        const deptSummary = {};
+        let dayTotal = 0;
+        let prevDayTotal = 0;
+        let monthTotal = 0;
+        let yearTotal = 0;
+
+        DEPARTMENTS.forEach(dept => {
+          const dayRec = records[selectedDate]?.[dept.id];
+          const prevRec = prevSundayDate ? records[prevSundayDate]?.[dept.id] : null;
+          const dayAmt = dayRec ? Number(dayRec.amount) : 0;
+          const prevAmt = prevRec ? Number(prevRec.amount) : 0;
+
+          let mSum = 0;
+          let ySum = 0;
+
+          Object.entries(records).forEach(([dateKey, dayObj]) => {
+            const val = dayObj?.[dept.id]?.amount ? Number(dayObj[dept.id].amount) : 0;
+            if (dateKey.startsWith(monthPrefix)) mSum += val;
+            if (dateKey.startsWith(yearPrefix)) ySum += val;
+          });
+
+          deptSummary[dept.id] = {
+            dayAmt,
+            prevAmt,
+            diff: dayRec ? dayAmt - prevAmt : 0,
+            hasPrev: Boolean(prevRec),
+            monthTotal: mSum,
+            yearTotal: ySum,
+            record: dayRec || null
+          };
+
+          dayTotal += dayAmt;
+          prevDayTotal += prevAmt;
+          monthTotal += mSum;
+          yearTotal += ySum;
+        });
+
+        return {
+          deptSummary,
+          dayTotal,
+          dayDiff: dayTotal - prevDayTotal,
+          monthTotal,
+          yearTotal,
+          selYear,
+          selMonth: Number(selMonth)
+        };
+      }, [records, selectedDate, prevSundayDate]);
+
+      // 최근 6주 차트 데이터
+      const chartData = useMemo(() => {
+        const allDates = Array.from(new Set([...Object.keys(records), selectedDate])).sort();
+        const recentDates = allDates.slice(-6);
+
+        return recentDates.map((d, idx) => {
+          const prevD = idx > 0 ? recentDates[idx - 1] : null;
+          const item = { date: d.slice(5) }; // MM-DD
+          DEPARTMENTS.forEach(dept => {
+            const currVal = Number(records[d]?.[dept.id]?.amount || 0);
+            const prevVal = prevD ? Number(records[prevD]?.[dept.id]?.amount || 0) : 0;
+            item[dept.id] = chartMode === "amount" ? currVal : (prevD ? currVal - prevVal : 0);
+          });
+          return item;
+        });
+      }, [records, selectedDate, chartMode]);
+
+      const maxChartAbs = useMemo(() => {
+        let max = 10000;
+        chartData.forEach(row => {
+          DEPARTMENTS.forEach(d => {
+            const absVal = Math.abs(row[d.id] || 0);
+            if (absVal > max) max = absVal;
+          });
+        });
+        return max;
+      }, [chartData]);
+
+      // 입력/수정 모달 열기
+      const openModal = (dept) => {
+        const existing = records[selectedDate]?.[dept.id];
+        setEditingDept(dept);
+        setFormAmount(existing ? String(existing.amount) : "");
+        setFormAuthor(existing ? (existing.modifiedBy || existing.author || "") : "");
+        setFormReason("");
+      };
+
+      // 저장 처리
+      const handleSave = (e) => {
+        e.preventDefault();
+        if (!editingDept) return;
+        const numericAmount = Number(String(formAmount).replace(/[^0-9]/g, ""));
+        if (isNaN(numericAmount) || numericAmount < 0) {
+          alert("올바른 헌금액을 입력해 주세요.");
+          return;
+        }
+        if (!formAuthor.trim()) {
+          alert("입력자(또는 수정자) 성함을 입력해 주세요.");
+          return;
+        }
+
+        const existing = records[selectedDate]?.[editingDept.id];
+        const nowStr = getNowString();
+        const isEdit = Boolean(existing);
+
+        let newEntry;
+        if (!isEdit) {
+          // 최초 입력
+          newEntry = {
+            amount: numericAmount,
+            author: formAuthor.trim(),
+            createdAt: nowStr,
+            modified: false
+          };
+        } else {
+          // 최초 입력 이후 수정
+          const isAmountChanged = Number(existing.amount) !== numericAmount;
+          newEntry = {
+            ...existing,
+            amount: numericAmount,
+            modified: isAmountChanged ? true : existing.modified,
+            originalAmount: existing.modified ? existing.originalAmount : existing.amount,
+            modifiedBy: isAmountChanged ? formAuthor.trim() : existing.modifiedBy,
+            modifiedAt: isAmountChanged ? nowStr : existing.modifiedAt,
+            modifyReason: isAmountChanged ? (formReason.trim() || "금액 정정") : existing.modifyReason
+          };
+        }
+
+        const updatedRecords = {
+          ...records,
+          [selectedDate]: {
+            ...(records[selectedDate] || {}),
+            [editingDept.id]: newEntry
+          }
+        };
+
+        persistRecords(updatedRecords);
+        setEditingDept(null);
+      };
+
+      // 카카오톡/재정부 보고서 복사
+      const handleCopyReport = () => {
+        const lines = [
+          `[오산양문교회 교육부 주일 헌금 보고]`,
+          `■ 날짜: ${selectedDate}`,
+          ``,
+          ...DEPARTMENTS.map(dept => {
+            const info = stats.deptSummary[dept.id];
+            const modTag = info.record?.modified ? ` (수정됨: ${info.record.modifiedBy})` : "";
+            return `• ${dept.name}: ${formatCurrency(info.dayAmt)}${modTag}`;
+          }),
+          ``,
+          `■ 당일 교육부 합계: ${formatCurrency(stats.dayTotal)}`,
+          `■ ${stats.selMonth}월 누적 합계: ${formatCurrency(stats.monthTotal)}`,
+          `■ ${stats.selYear}년 연간 누계: ${formatCurrency(stats.yearTotal)}`
+        ];
+        navigator.clipboard.writeText(lines.join("\n"));
+        setCopyFeedback(true);
+        setTimeout(() => setCopyFeedback(false), 2500);
+      };
+
+      const changeMonth = (delta) => {
+        let { year, month } = currentMonth;
+        month += delta;
+        if (month < 1) { month = 12; year -= 1; }
+        if (month > 12) { month = 1; year += 1; }
+        setCurrentMonth({ year, month });
+      };
+
+      return (
+        <div className="min-h-screen pb-16">
+          {/* 상단 헤더 */}
+          <header className="bg-white border-b border-slate-200 sticky top-0 z-20">
+            <div className="max-w-6xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight whitespace-nowrap">
+                    오산양문교회 교육부 헌금 보고
+                  </h1>
+                  {syncStatus === "cloud" ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                      클라우드 실시간 동기화
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200 whitespace-nowrap">
+                      <span className="w-2 h-2 rounded-full bg-amber-500"></span>
+                      로컬 저장 모드 (Firebase 연결 전)
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                  유치부 · 초등부 · 중고등부 · 청년부 주일 헌금 통합 관리
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => {
+                    setSelectedDate("2026-12-13");
+                    setCurrentMonth({ year: 2026, month: 12 });
+                  }}
+                  className="px-3 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition whitespace-nowrap"
+                >
+                  최근 주일
+                </button>
+                <button
+                  onClick={handleCopyReport}
+                  className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition shadow-sm whitespace-nowrap"
+                >
+                  {copyFeedback ? "복사 완료!" : "보고서 요약 복사"}
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <main className="max-w-6xl mx-auto px-4 pt-6 space-y-6">
+            {/* 상단 요약 카드 3종 */}
+            <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <div className="text-xs font-semibold text-slate-500 whitespace-nowrap">
+                  선택일 합계 ({selectedDate})
+                </div>
+                <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5 whitespace-nowrap">
+                  {formatCurrency(stats.dayTotal)}
+                </div>
+                <div className="mt-2 text-xs font-medium whitespace-nowrap">
+                  {prevSundayDate ? (
+                    <span className={stats.dayDiff > 0 ? "text-emerald-600" : stats.dayDiff < 0 ? "text-rose-600" : "text-slate-500"}>
+                      직전 주일 대비 {formatSignedCurrency(stats.dayDiff)}
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">직전 주일 기록 없음</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <div className="text-xs font-semibold text-slate-500 whitespace-nowrap">
+                  {stats.selMonth}월 교육부 월별 누계
+                </div>
+                <div className="text-2xl sm:text-3xl font-extrabold text-amber-600 mt-1.5 whitespace-nowrap">
+                  {formatCurrency(stats.monthTotal)}
+                </div>
+                <div className="mt-2 text-xs text-slate-400 whitespace-nowrap">
+                  4개 부서 {stats.selMonth}월 합산 금액
+                </div>
+              </div>
+
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <div className="text-xs font-semibold text-slate-500 whitespace-nowrap">
+                  {stats.selYear}년 교육부 연간 누계
+                </div>
+                <div className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-1.5 whitespace-nowrap">
+                  {formatCurrency(stats.yearTotal)}
+                </div>
+                <div className="mt-2 text-xs text-slate-400 whitespace-nowrap">
+                  {stats.selYear}년도 전체 누적 합계
+                </div>
+              </div>
+            </section>
+
+            {/* 메인 영역: 좌측 달력 + 우측 부서별 입력 */}
+            <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* 달력 */}
+              <div className="lg:col-span-5 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-base font-bold text-slate-900 whitespace-nowrap">
+                    {currentMonth.year}년 {currentMonth.month}월
+                  </h2>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => changeMonth(-1)}
+                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-bold"
+                    >
+                      ◀
+                    </button>
+                    <button
+                      onClick={() => changeMonth(1)}
+                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-bold"
+                    >
+                      ▶
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-7 text-center text-xs font-bold text-slate-400 mb-2">
+                  <div className="text-rose-500">일</div>
+                  <div>월</div>
+                  <div>화</div>
+                  <div>수</div>
+                  <div>목</div>
+                  <div>금</div>
+                  <div className="text-blue-500">토</div>
+                </div>
+
+                <div className="grid grid-cols-7 gap-1">
+                  {calendarDays.map((cell, idx) => {
+                    if (!cell) return <div key={`empty-${idx}`} className="h-12" />;
+                    const dayData = records[cell.dateStr];
+                    const hasData = dayData && Object.keys(dayData).length > 0;
+                    const hasModified = hasData && Object.values(dayData).some(v => v.modified);
+                    const isSelected = selectedDate === cell.dateStr;
+
+                    return (
+                      <button
+                        key={cell.dateStr}
+                        onClick={() => setSelectedDate(cell.dateStr)}
+                        className={`h-12 rounded-xl flex flex-col items-center justify-center relative transition border ${
+                          isSelected
+                            ? "bg-slate-900 text-white border-slate-900 font-bold shadow-sm"
+                            : cell.isSunday
+                            ? "bg-amber-50/50 hover:bg-amber-100/70 text-slate-800 border-transparent"
+                            : "hover:bg-slate-100 text-slate-700 border-transparent"
+                        }`}
+                      >
+                        <span className={`text-sm ${!isSelected && cell.isSunday ? "text-rose-600 font-semibold" : ""}`}>
+                          {cell.day}
+                        </span>
+                        {hasData && (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full mt-1 ${
+                              hasModified ? "bg-orange-500" : isSelected ? "bg-amber-400" : "bg-amber-500"
+                            }`}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <span className="w-2 h-2 rounded-full bg-amber-500"></span> 정상 입력
+                    </span>
+                    <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <span className="w-2 h-2 rounded-full bg-orange-500"></span> 수정 이력 있음
+                    </span>
+                  </div>
+                  <span className="whitespace-nowrap">날짜 클릭 후 입력</span>
+                </div>
+              </div>
+
+              {/* 선택된 날짜 부서별 헌금 입력 카드 */}
+              <div className="lg:col-span-7 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-amber-600 uppercase tracking-wider">SUNDAY OFFERING</span>
+                    <h2 className="text-lg font-extrabold text-slate-900">
+                      {selectedDate} 부서별 헌금 입력
+                    </h2>
+                  </div>
+                  <span className="text-xs text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md whitespace-nowrap">
+                    부서 카드를 눌러 금액 입력/수정
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {DEPARTMENTS.map((dept) => {
+                    const info = stats.deptSummary[dept.id];
+                    const rec = info.record;
+                    const isModified = rec?.modified;
+
+                    return (
+                      <div
+                        key={dept.id}
+                        onClick={() => openModal(dept)}
+                        className={`p-4 rounded-xl border-2 cursor-pointer transition hover:shadow-md ${
+                          isModified
+                            ? "border-orange-300 bg-orange-50/40"
+                            : "border-amber-200/80 bg-amber-50/30 hover:border-amber-400"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-100 text-amber-900 border border-amber-200 whitespace-nowrap">
+                            {dept.name}
+                          </span>
+                          {rec ? (
+                            isModified ? (
+                              <span className="text-xs font-bold text-orange-700 bg-orange-100 px-2 py-0.5 rounded-full whitespace-nowrap">
+                                수정됨
+                              </span>
+                            ) : (
+                              <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full whitespace-nowrap">
+                                입력완료
+                              </span>
+                            )
+                          ) : (
+                            <span className="text-xs font-medium text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full whitespace-nowrap">
+                              미입력
+                            </span>
+                          )}
+                        </div>
+
+                        <div className={`text-2xl font-extrabold my-1 whitespace-nowrap ${isModified ? "text-orange-600" : "text-slate-900"}`}>
+                          {rec ? formatCurrency(rec.amount) : "0원"}
+                        </div>
+
+                        {rec ? (
+                          <div className="mt-2.5 pt-2 border-t border-slate-200/70 text-xs space-y-1">
+                            <div className="text-slate-600 whitespace-nowrap">
+                              최초 입력: <strong>{rec.author}</strong> ({rec.createdAt})
+                            </div>
+                            {isModified && (
+                              <div className="text-orange-700 font-medium bg-orange-100/70 p-1.5 rounded-md">
+                                <div>수정자: <strong>{rec.modifiedBy}</strong> ({rec.modifiedAt})</div>
+                                <div className="text-[11px] mt-0.5">
+                                  변경 전: {formatCurrency(rec.originalAmount)} ({rec.modifyReason})
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="mt-2.5 pt-2 border-t border-slate-200/50 text-xs text-slate-400 whitespace-nowrap">
+                            터치하여 헌금액을 입력하세요
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+
+            {/* 부서별 상세 집계표 */}
+            <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between flex-wrap gap-2">
+                <h2 className="text-base font-bold text-slate-900 whitespace-nowrap">
+                  부서별 당일 · 월별 · 연 누계 상세표
+                </h2>
+                <span className="text-xs text-orange-600 font-medium whitespace-nowrap">
+                  * 주황색 금액은 최초 입력 후 수정된 내역입니다.
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600">
+                      <th className="py-3 px-4 whitespace-nowrap">부서명</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">당일 헌금액</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">전주 대비 증감</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">{stats.selMonth}월 월별 누계</th>
+                      <th className="py-3 px-4 text-right whitespace-nowrap">{stats.selYear}년 연 누계</th>
+                      <th className="py-3 px-4 whitespace-nowrap">입력 / 최종 수정 정보</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {DEPARTMENTS.map(dept => {
+                      const info = stats.deptSummary[dept.id];
+                      const rec = info.record;
+                      const isModified = rec?.modified;
+
+                      return (
+                        <tr key={dept.id} className="hover:bg-slate-50/80">
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <span className="inline-block px-2.5 py-1 rounded-md text-xs font-bold bg-amber-100 text-amber-900 whitespace-nowrap">
+                              {dept.name}
+                            </span>
+                          </td>
+                          <td className={`py-3.5 px-4 text-right font-bold whitespace-nowrap ${isModified ? "text-orange-600" : "text-slate-900"}`}>
+                            {formatCurrency(info.dayAmt)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-semibold whitespace-nowrap">
+                            {info.hasPrev && rec ? (
+                              <span className={info.diff > 0 ? "text-emerald-600" : info.diff < 0 ? "text-rose-600" : "text-slate-400"}>
+                                {formatSignedCurrency(info.diff)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-300">-</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-semibold text-slate-700 whitespace-nowrap">
+                            {formatCurrency(info.monthTotal)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-bold text-slate-900 whitespace-nowrap">
+                            {formatCurrency(info.yearTotal)}
+                          </td>
+                          <td className="py-3.5 px-4 text-xs text-slate-600 whitespace-nowrap">
+                            {!rec ? (
+                              <span className="text-slate-400">미입력</span>
+                            ) : isModified ? (
+                              <span className="text-orange-700 font-semibold">
+                                [수정] {rec.modifiedBy} ({rec.modifiedAt})
+                              </span>
+                            ) : (
+                              <span>{rec.author} ({rec.createdAt})</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-amber-50/60 border-t-2 border-slate-200 font-extrabold text-sm text-slate-900">
+                      <td className="py-3.5 px-4 whitespace-nowrap">교육부 전체 합계</td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">{formatCurrency(stats.dayTotal)}</td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <span className={stats.dayDiff > 0 ? "text-emerald-600" : stats.dayDiff < 0 ? "text-rose-600" : "text-slate-500"}>
+                          {formatSignedCurrency(stats.dayDiff)}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-right text-amber-700 whitespace-nowrap">{formatCurrency(stats.monthTotal)}</td>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">{formatCurrency(stats.yearTotal)}</td>
+                      <td className="py-3.5 px-4 text-xs font-normal text-slate-500 whitespace-nowrap">4개 부서 통합</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </section>
+
+            {/* 부서별 헌금 추이 및 증감 그래프 */}
+            <section className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <div className="flex items-center justify-between flex-wrap gap-3 mb-5">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">부서별 주간 헌금 추이 및 증감 그래프</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">최근 주일별 부서 헌금액 및 전주 대비 증감 현황</p>
+                </div>
+                <div className="inline-flex rounded-lg bg-slate-100 p-1">
+                  <button
+                    onClick={() => setChartMode("amount")}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-md transition whitespace-nowrap ${
+                      chartMode === "amount" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    주간 헌금액 비교
+                  </button>
+                  <button
+                    onClick={() => setChartMode("diff")}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-md transition whitespace-nowrap ${
+                      chartMode === "diff" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    전주 대비 증감액 (+/-)
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {DEPARTMENTS.map(dept => (
+                  <div key={dept.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50/40">
+                    <div className="flex items-center justify-between mb-3">
+                      <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-amber-100 text-amber-900 whitespace-nowrap">
+                        {dept.name}
+                      </span>
+                      <span className="text-xs text-slate-500 whitespace-nowrap">
+                        최근 기록 기준
+                      </span>
+                    </div>
+                    <div className="space-y-2.5">
+                      {chartData.map(row => {
+                        const val = row[dept.id] || 0;
+                        const pct = Math.min(100, Math.round((Math.abs(val) / maxChartAbs) * 100));
+                        const isNeg = val < 0;
+
+                        return (
+                          <div key={row.date} className="flex items-center gap-2.5 text-xs">
+                            <span className="w-12 font-semibold text-slate-600 whitespace-nowrap">{row.date}</span>
+                            <div className="flex-1 h-5 bg-slate-200/70 rounded-md overflow-hidden flex items-center">
+                              <div
+                                style={{ width: `${Math.max(pct, val !== 0 ? 4 : 0)}%` }}
+                                className={`h-full rounded-md transition-all duration-300 ${
+                                  chartMode === "diff"
+                                    ? isNeg
+                                      ? "bg-rose-500"
+                                      : "bg-emerald-500"
+                                    : "bg-amber-400"
+                                }`}
+                              />
+                            </div>
+                            <span
+                              className={`w-24 text-right font-bold whitespace-nowrap ${
+                                chartMode === "diff"
+                                  ? val > 0
+                                    ? "text-emerald-600"
+                                    : val < 0
+                                    ? "text-rose-600"
+                                    : "text-slate-400"
+                                  : "text-slate-800"
+                              }`}
+                            >
+                              {chartMode === "diff" ? formatSignedCurrency(val) : formatCurrency(val)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </main>
+
+          {/* 입력/수정 모달 */}
+          {editingDept && (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+              <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200">
+                <div className="flex items-center justify-between mb-4">
+                  <div>
+                    <span className="px-2.5 py-0.5 rounded-md text-xs font-bold bg-amber-100 text-amber-900">
+                      {editingDept.name}
+                    </span>
+                    <h3 className="text-lg font-extrabold text-slate-900 mt-1.5">
+                      {selectedDate} 헌금 {records[selectedDate]?.[editingDept.id] ? "수정" : "입력"}
+                    </h3>
+                  </div>
+                  <button
+                    onClick={() => setEditingDept(null)}
+                    className="text-slate-400 hover:text-slate-700 text-xl font-bold px-2"
+                  >
+                    ×
+                  </button>
+                </div>
+
+                {records[selectedDate]?.[editingDept.id] && (
+                  <div className="mb-4 p-3 rounded-xl bg-orange-50 border border-orange-200 text-xs text-orange-800">
+                    이미 입력된 헌금액이 있습니다. 금액을 변경하면 <strong>수정자, 수정 일시, 변경된 금액</strong>이 주황색으로 별도 표시됩니다.
+                  </div>
+                )}
+
+                <form onSubmit={handleSave} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      헌금액 (원)
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      placeholder="예: 50000"
+                      value={formAmount}
+                      onChange={(e) => setFormAmount(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:border-amber-500 text-base font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      {records[selectedDate]?.[editingDept.id] ? "수정자 성함" : "입력자 성함"}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="예: 홍길동 전도사 / 김철수 회계"
+                      value={formAuthor}
+                      onChange={(e) => setFormAuthor(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:border-amber-500 text-sm"
+                    />
+                  </div>
+
+                  {records[selectedDate]?.[editingDept.id] && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        수정 사유 (선택)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="예: 계수 재확인 정정"
+                        value={formReason}
+                        onChange={(e) => setFormReason(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:border-orange-400 text-sm"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditingDept(null)}
+                      className="flex-1 py-2.5 rounded-xl border border-slate-300 text-sm font-bold text-slate-600 hover:bg-slate-50"
+                    >
+                      취소
+                    </button>
+                    <button
+                      type="submit"
+                      className="flex-1 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-800"
+                    >
+                      저장하기
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
